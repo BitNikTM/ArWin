@@ -274,7 +274,7 @@ dialog input,dialog select{min-height:48px;width:100%;border-radius:var(--r-sm);
     <p class="error" id="depositError" role="alert"></p>
     <div class="dialog-actions">
       <button class="btn" type="button" data-close>Отмена</button>
-      <button class="btn btn-primary" type="submit" id="depositSubmit">Перейти к оплате</button>
+      <button class="btn btn-primary" type="button" id="depositSubmit">Перейти к оплате</button>
     </div>
   </form>
 </dialog>
@@ -289,7 +289,7 @@ dialog input,dialog select{min-height:48px;width:100%;border-radius:var(--r-sm);
     <p class="error" id="withdrawError" role="alert"></p>
     <div class="dialog-actions">
       <button class="btn" type="button" data-close>Отмена</button>
-      <button class="btn btn-primary" type="submit" id="withdrawSubmit">Вывести</button>
+      <button class="btn btn-primary" type="button" id="withdrawSubmit">Вывести</button>
     </div>
   </form>
 </dialog>
@@ -634,8 +634,7 @@ dialog input,dialog select{min-height:48px;width:100%;border-radius:var(--r-sm);
     $('depositDialog').showModal();
   });
 
-  $('depositForm').addEventListener('submit', async e => {
-    e.preventDefault();
+  async function doDeposit() {
     const raw = $('depositAmount').value, amount = parseInt(raw, 10);
     const { depositMin, depositMax } = state.cfg;
     if (!/^\d+$/.test(raw) || amount < depositMin || amount > depositMax) {
@@ -664,7 +663,9 @@ dialog input,dialog select{min-height:48px;width:100%;border-radius:var(--r-sm);
     } finally {
       $('depositSubmit').disabled = false;
     }
-  });
+  }
+  $('depositSubmit').addEventListener('click', doDeposit);
+  $('depositAmount').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); doDeposit(); } });
 
   async function waitDeposit(id) {
     for (let i = 0; i < 15; i++) {
@@ -682,13 +683,32 @@ dialog input,dialog select{min-height:48px;width:100%;border-radius:var(--r-sm);
     render(await api('/api/me').catch(() => ({})));
   }
 
-  spw.on('openPaymentError', err => { note(''); $('error').textContent = 'Окно оплаты не открылось: ' + err; });
+  const payErrorText = err => {
+    const s = String(err || '');
+    if (/NotEnoughBalance|недостаточно/i.test(s)) return 'Не хватает АР на карте, с которой вы платите. Пополните её и попробуйте ещё раз';
+    if (/expired|истек/i.test(s)) return 'Счёт устарел, создайте новый';
+    if (/already|уже оплач/i.test(s)) return 'Этот счёт уже оплачен';
+    if (/\b400\b/.test(s)) return 'SPWorlds отклонил оплату. Чаще всего на карте, с которой вы платите, не хватает АР';
+    return s ? `Оплата не прошла: ${s}` : 'Оплата не прошла, попробуйте ещё раз';
+  };
+  function payNote(text, isError) {
+    note(text);
+    $('result').firstChild.style.color = isError ? 'var(--loss)' : '';
+    $('result').scrollIntoView({ block: 'center', behavior: reduced() ? 'auto' : 'smooth' });
+  }
+  function reportPayEvent(event, detail) {
+    if (!state.token) return;
+    api('/api/client-event', { event, detail: String(detail ?? '').slice(0, 200) }).catch(() => {});
+  }
+  spw.on('openPaymentResponse', res => reportPayEvent('openPaymentResponse', res));
+  spw.on('openPaymentError', err => { reportPayEvent('openPaymentError', err); payNote('Окно оплаты не открылось: ' + payErrorText(err), true); });
   spw.on('paymentResponse', res => {
-    if (res === 'cancel') { note('Оплата отменена'); return; }
-    note('Оплата прошла, зачисляем…');
+    reportPayEvent('paymentResponse', res);
+    if (res === 'cancel') { payNote('Оплата отменена'); return; }
+    payNote('Оплата прошла, зачисляем…');
     if (state.pendingDeposit) waitDeposit(state.pendingDeposit);
   });
-  spw.on('paymentError', err => { note(''); $('error').textContent = 'Оплата не прошла: ' + err + '. Можно попробовать ещё раз.'; });
+  spw.on('paymentError', err => { reportPayEvent('paymentError', err); payNote(payErrorText(err), true); });
 
   $('openWithdraw').addEventListener('click', async () => {
     $('withdrawError').textContent = '';
@@ -717,8 +737,7 @@ dialog input,dialog select{min-height:48px;width:100%;border-radius:var(--r-sm);
     }
   });
 
-  $('withdrawForm').addEventListener('submit', async e => {
-    e.preventDefault();
+  async function doWithdraw() {
     const raw = $('withdrawAmount').value, amount = parseInt(raw, 10);
     if (!/^\d+$/.test(raw) || amount < state.cfg.withdrawMin || amount > state.balance) {
       $('withdrawError').textContent = `Введите сумму от ${state.cfg.withdrawMin} до ${fmt(state.balance)}`;
@@ -740,7 +759,11 @@ dialog input,dialog select{min-height:48px;width:100%;border-radius:var(--r-sm);
     } finally {
       $('withdrawSubmit').disabled = false;
     }
-  });
+  }
+  $('withdrawSubmit').addEventListener('click', doWithdraw);
+  $('withdrawAmount').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); doWithdraw(); } });
+  $('depositForm').addEventListener('submit', e => e.preventDefault());
+  $('withdrawForm').addEventListener('submit', e => e.preventDefault());
 
   function confirmButton(label, question, run, err) {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.textContent = label;

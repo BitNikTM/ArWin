@@ -4,7 +4,6 @@ import hashlib
 import hmac
 import json
 import logging
-import math
 import os
 import secrets
 import signal
@@ -18,7 +17,7 @@ from urllib.parse import quote, urlparse
 import aiohttp
 from aiohttp import web
 
-APP_ID = "00000000-0000-0000-0000-000000000000"  # ID мини-приложения со страницы /[server]/apps/[id]
+APP_ID = "3d633291-a9b4-4d7f-a8c4-f3fc5e825077"  # ID мини-приложения со страницы /[server]/apps/[id]
 APP_TOKEN = "APP_TOKEN"  # секретный токен приложения, выдаётся один раз при создании
 CARD_ID = "CARD_ID"  # ID карты кассы (Кошелёк → Поделиться картой)
 CARD_TOKEN = "CARD_TOKEN"  # токен карты кассы, им же подписываются вебхуки
@@ -185,18 +184,6 @@ def open_db() -> sqlite3.Connection:
     return db
 
 
-def js_truthy(value) -> bool:
-    if value is None or value is False:
-        return False
-    if isinstance(value, bool):
-        return True
-    if isinstance(value, (int, float)):
-        return value != 0 and not (isinstance(value, float) and math.isnan(value))
-    if isinstance(value, str):
-        return value != ""
-    return True
-
-
 def js_string(value) -> str:
     if value is None:
         return ""
@@ -216,9 +203,7 @@ def check_user(user: dict) -> bool:
     if not isinstance(received, str):
         return False
     fields = {key: value for key, value in user.items() if key != "hash"}
-    check_string = "\n".join(
-        f"{key}={js_string(fields[key])}" for key in sorted(fields) if js_truthy(fields[key])
-    )
+    check_string = "\n".join(f"{key}={js_string(fields[key])}" for key in sorted(fields))
     try:
         message = check_string.encode()
         received_bytes = received.encode()
@@ -694,6 +679,18 @@ async def deposit(request: web.Request) -> web.Response:
     return web.json_response({"id": deposit_id, "code": payment["code"]})
 
 
+async def client_event(request: web.Request) -> web.Response:
+    user = current_user(request)
+    data = await read_json(request)
+    event = data.get("event")
+    if event not in ("openPaymentResponse", "openPaymentError", "paymentResponse", "paymentError"):
+        raise ApiError("Некорректный запрос")
+    throttle(user["account_id"], f"event:{event}", 0.5)
+    detail = str(data.get("detail", ""))[:200].replace("\n", " ")
+    logger.info("Событие оплаты от SPWorlds у %s: %s %s", user["username"], event, detail)
+    return web.json_response({"ok": True})
+
+
 async def deposit_status(request: web.Request) -> web.Response:
     user = current_user(request)
     row = request.app[db_key].execute(
@@ -1009,6 +1006,7 @@ def create_app() -> web.Application:
     app.router.add_post("/api/spin", spin)
     app.router.add_post("/api/deposit", deposit)
     app.router.add_get("/api/deposit/{deposit_id}", deposit_status)
+    app.router.add_post("/api/client-event", client_event)
     app.router.add_post("/api/webhook/payment", payment_webhook)
     app.router.add_get("/api/cards", cards)
     app.router.add_post("/api/withdraw", withdraw)
